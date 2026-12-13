@@ -92,14 +92,18 @@ jobs:
                   repeat 15 times
                       if exists application process "CoreServicesUIAgent" then
                           tell application process "CoreServicesUIAgent"
-                              repeat with dialogWindow in windows
+                              set dialogWindows to get windows
+                              repeat with windowRef in dialogWindows
+                                  set dialogWindow to contents of windowRef
                                   set dialogText to ""
                                   set openButton to missing value
-                                  repeat with elementRef in entire contents of dialogWindow
-                                      if class of elementRef is static text then
-                                          set dialogText to dialogText & " " & (value of elementRef as text)
-                                      else if class of elementRef is button and name of elementRef is "Open" then
-                                          set openButton to contents of elementRef
+                                  set dialogElements to get entire contents of dialogWindow
+                                  repeat with elementRef in dialogElements
+                                      set dialogElement to contents of elementRef
+                                      if class of dialogElement is static text then
+                                          set dialogText to dialogText & " " & (value of dialogElement as text)
+                                      else if class of dialogElement is button and name of dialogElement is "Open" then
+                                          set openButton to dialogElement
                                       end if
                                   end repeat
                                   if dialogText contains "Snip" then
