@@ -94,18 +94,61 @@ jobs:
           fi
           lsof -a -p "$pid" -d txt -Fn > "$RUNNER_TEMP/snip-text-files"
           grep -Fxq "n$binary" "$RUNNER_TEMP/snip-text-files" || fail "The launched process did not load the installed binary"
+          printf 'Started the installed Snip executable\n'
+          printf 'Console user: %s; runner launch domain: %s\n' "$(stat -f %Su /dev/console)" "$(launchctl managername)"
+
+          diagnose_snip() {
+            cat "$RUNNER_TEMP/snip-launch.log"
+            /usr/bin/log show --last 2m --info --style compact --predicate \
+              'process == "Snip" OR (eventMessage CONTAINS[c] "Snip" AND (process == "syspolicyd" OR process == "CoreServicesUIAgent" OR process == "lsd"))' \
+              | tail -30 || true
+          }
+
+          cat > "$RUNNER_TEMP/snip-ready.swift" <<'SWIFT'
+          import AppKit
+
+          guard CommandLine.arguments.count == 2,
+                let pid = Int32(CommandLine.arguments[1]) else { exit(2) }
+
+          let deadline = ProcessInfo.processInfo.systemUptime + 20
+          while ProcessInfo.processInfo.systemUptime < deadline {
+              if let app = NSRunningApplication(processIdentifier: pid), app.isFinishedLaunching {
+                  exit(0)
+              }
+              RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.25))
+          }
+          let app = NSRunningApplication(processIdentifier: pid)
+          print("Snip registered with the desktop: \(app != nil); terminated: \(app?.isTerminated == true)")
+          exit(1)
+          SWIFT
+          if ! /usr/bin/swift "$RUNNER_TEMP/snip-ready.swift" "$pid"; then
+            diagnose_snip
+            fail "The installed Snip process did not finish launching in AppKit"
+          fi
           printf 'Launched the installed Snip executable\n'
 
           tracked='https://example.com/page?utm_source=twitter&utm_medium=social&id=123'
           clean='https://example.com/page?id=123'
-          printf '%s' "$tracked" | /usr/bin/pbcopy
           tracked_output=''
-          for _ in $(seq 1 40); do
-            tracked_output=$(/usr/bin/pbpaste)
-            if [[ "$tracked_output" == "$clean" ]]; then break; fi
-            sleep 0.25
+          for trial in $(seq 1 6); do
+            printf '%s' "$tracked" | /usr/bin/pbcopy
+            for _ in $(seq 1 6); do
+              sleep 0.25
+              tracked_output=$(/usr/bin/pbpaste)
+              if [[ "$tracked_output" == "$clean" ]]; then break 2; fi
+            done
+            kill -0 "$pid"
+            printf 'Copy trial %s did not produce the clean URL\n' "$trial"
           done
-          [[ "$tracked_output" == "$clean" ]] || fail "Snip did not remove the tracked query parameters"
+          if [[ "$tracked_output" != "$clean" ]]; then
+            case "$tracked_output" in
+              "$tracked") printf 'Clipboard retained the tracked URL\n' ;;
+              '') printf 'Clipboard read returned empty\n' ;;
+              *) printf 'Clipboard read returned unexpected data\n' ;;
+            esac
+            diagnose_snip
+            fail "Snip did not remove the tracked query parameters"
+          fi
           printf '%s' "$clean" | /usr/bin/pbcopy
           for _ in $(seq 1 8); do
             sleep 0.25
