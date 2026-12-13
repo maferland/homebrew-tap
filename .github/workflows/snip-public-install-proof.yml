@@ -81,14 +81,17 @@ jobs:
           codesign --verify --deep --strict "$app"
           printf 'Installed Snip %s from tap %s\n' "$app_version" "$tap_sha"
 
-          open "$app"
+          /usr/bin/open "$app" </dev/null > "$RUNNER_TEMP/snip-launch.log" 2>&1 &
           pid=''
-          for _ in $(seq 1 20); do
+          for _ in $(seq 1 25); do
             pid=$(pgrep -x Snip || true)
             if [[ "$pid" =~ ^[0-9]+$ ]]; then break; fi
             sleep 1
           done
-          [[ "$pid" =~ ^[0-9]+$ ]] || fail "The installed Snip app did not launch"
+          if [[ ! "$pid" =~ ^[0-9]+$ ]]; then
+            cat "$RUNNER_TEMP/snip-launch.log"
+            fail "The installed Snip app did not launch"
+          fi
           lsof -a -p "$pid" -d txt -Fn > "$RUNNER_TEMP/snip-text-files"
           grep -Fxq "n$binary" "$RUNNER_TEMP/snip-text-files" || fail "The launched process did not load the installed binary"
           printf 'Launched the installed Snip executable\n'
