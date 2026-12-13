@@ -1,0 +1,145 @@
+name: Snip public install proof
+
+on:
+  push:
+    branches:
+      - maferland/snip-public-install-proof
+    paths:
+      - .github/workflows/snip-public-install-proof.yml
+
+permissions: {}
+
+jobs:
+  native:
+    name: Install, launch and clipboard on Apple Silicon
+    runs-on: macos-15
+    timeout-minutes: 8
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+      HOMEBREW_NO_ENV_HINTS: "1"
+    steps:
+      - name: Replay from the public tap on a fresh macOS VM
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          fail() {
+            printf '%s\n' "$*" >&2
+            exit 1
+          }
+
+          [[ "${GITHUB_ACTIONS:-}" == true &&
+             "${RUNNER_ENVIRONMENT:-}" == github-hosted &&
+             "${RUNNER_OS:-}" == macOS &&
+             "${RUNNER_ARCH:-}" == ARM64 &&
+             "${GITHUB_REPOSITORY:-}" == maferland/homebrew-tap &&
+             "${GITHUB_REF:-}" == refs/heads/maferland/snip-public-install-proof ]] ||
+            fail "This proof requires the dedicated GitHub-hosted Apple Silicon job."
+
+          arch=$(uname -m)
+          macos_version=$(sw_vers -productVersion)
+          [[ "$arch" == arm64 && "${macos_version%%.*}" -ge 14 ]] || fail "Unexpected platform"
+          printf 'Isolated runner: %s on macOS %s\n' "$arch" "$macos_version"
+          cd "$RUNNER_TEMP"
+          unset HOMEBREW_CASK_OPTS
+
+          app=/Applications/Snip.app
+          binary="$app/Contents/MacOS/Snip"
+          [[ ! -e "$app" ]] || fail "Snip was already installed on this runner"
+          if pgrep -x Snip >/dev/null; then
+            fail "Snip was already running on this runner"
+          fi
+
+          brew tap maferland/tap
+          tap=$(brew --repository maferland/tap)
+          tap_origin=$(git -C "$tap" remote get-url origin)
+          case "$tap_origin" in
+            https://github.com/maferland/homebrew-tap|https://github.com/maferland/homebrew-tap.git) ;;
+            *) fail "Unexpected Homebrew tap origin" ;;
+          esac
+          tap_sha=$(git -C "$tap" rev-parse HEAD)
+          [[ "$tap_sha" == f8bd3661977491fd64ff3b0b398cbfbc2363f9a4 ]] || fail "The public tap revision changed"
+          cask="$tap/Casks/snip.rb"
+          cask_sha256=$(shasum -a 256 "$cask" | awk '{print $1}')
+          [[ "$cask_sha256" == 055913fff6906e5a4283b00c48fb56231e9b2ff63697b93ce66e1571e1c9b6d1 ]] ||
+            fail "Public cask differs from the reviewed cask"
+
+          token=maferland/tap/snip
+          brew fetch --cask "$token"
+          cached_dmg=$(brew --cache --cask "$token")
+          [[ -f "$cached_dmg" ]] || fail "The cask did not produce a downloaded DMG"
+          dmg_sha256=$(shasum -a 256 "$cached_dmg" | awk '{print $1}')
+          [[ "$dmg_sha256" == 60a2738946e56a17a3c705fab2acde87399f68585dff9e8a9a2a17bfad7e9935 ]] ||
+            fail "The downloaded DMG digest differs from v2.8.2"
+          brew install --cask "$token"
+          [[ "$(git -C "$tap" rev-parse HEAD)" == "$tap_sha" ]] || fail "Tap changed during install"
+          [[ -x "$binary" ]] || fail "Homebrew did not install the Snip executable"
+          app_version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
+          [[ "$app_version" == 2.8.2 && "$(lipo -archs "$binary")" == arm64 ]] || fail "Unexpected installed Snip binary"
+          codesign --verify --deep --strict "$app"
+          printf 'Installed Snip %s from tap %s\n' "$app_version" "$tap_sha"
+
+          open "$app"
+          pid=''
+          for _ in $(seq 1 20); do
+            pid=$(pgrep -x Snip || true)
+            if [[ "$pid" =~ ^[0-9]+$ ]]; then break; fi
+            sleep 1
+          done
+          [[ "$pid" =~ ^[0-9]+$ ]] || fail "The installed Snip app did not launch"
+          lsof -a -p "$pid" -d txt -Fn > "$RUNNER_TEMP/snip-text-files"
+          grep -Fxq "n$binary" "$RUNNER_TEMP/snip-text-files" || fail "The launched process did not load the installed binary"
+          printf 'Launched the installed Snip executable\n'
+
+          tracked='https://example.com/page?utm_source=twitter&utm_medium=social&id=123'
+          clean='https://example.com/page?id=123'
+          printf '%s' "$tracked" | /usr/bin/pbcopy
+          tracked_output=''
+          for _ in $(seq 1 40); do
+            tracked_output=$(/usr/bin/pbpaste)
+            if [[ "$tracked_output" == "$clean" ]]; then break; fi
+            sleep 0.25
+          done
+          [[ "$tracked_output" == "$clean" ]] || fail "Snip did not remove the tracked query parameters"
+          printf '%s' "$clean" | /usr/bin/pbcopy
+          for _ in $(seq 1 8); do
+            sleep 0.25
+            clean_output=$(/usr/bin/pbpaste)
+            [[ "$clean_output" == "$clean" ]] || fail "Snip changed the clean URL"
+          done
+          kill -0 "$pid"
+          printf 'Native clipboard checks passed for both synthetic URLs\n'
+
+          python3 - "$arch" "$macos_version" "$tap_sha" "$cask_sha256" "$dmg_sha256" "$app_version"             "$tracked" "$tracked_output" "$clean" "$clean_output" <<'PY'
+          from datetime import datetime, timezone
+          import json
+          import os
+          import sys
+
+          arch, macos, tap, cask, dmg, version, tracked, tracked_out, clean, clean_out = sys.argv[1:]
+          receipt = {
+              "scope": "live-public-native",
+              "repository": os.environ["GITHUB_REPOSITORY"],
+              "ref": os.environ["GITHUB_REF"],
+              "workflow_sha": os.environ["GITHUB_SHA"],
+              "run_id": int(os.environ["GITHUB_RUN_ID"]),
+              "run_attempt": int(os.environ["GITHUB_RUN_ATTEMPT"]),
+              "runner_environment": os.environ["RUNNER_ENVIRONMENT"],
+              "architecture": arch,
+              "macos_version": macos,
+              "tap_sha": tap,
+              "cask_sha256": cask,
+              "dmg_sha256": dmg,
+              "tag": "v2.8.2",
+              "app_version": version,
+              "native_install": "passed",
+              "native_launch": "passed",
+              "tracked_input": tracked,
+              "tracked_output": tracked_out,
+              "clean_input": clean,
+              "clean_output": clean_out,
+              "observed_at": datetime.now(timezone.utc).isoformat(),
+          }
+          print("SNIP_NATIVE_RECEIPT=" + json.dumps(receipt, sort_keys=True))
+          PY
