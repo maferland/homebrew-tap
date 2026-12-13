@@ -66,6 +66,7 @@ jobs:
             fail "Public cask differs from the reviewed cask"
 
           token=maferland/tap/snip
+          brew trust --cask "$token"
           brew fetch --cask "$token"
           cached_dmg=$(brew --cache --cask "$token")
           [[ -f "$cached_dmg" ]] || fail "The cask did not produce a downloaded DMG"
