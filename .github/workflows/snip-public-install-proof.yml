@@ -81,7 +81,44 @@ jobs:
           codesign --verify --deep --strict "$app"
           printf 'Installed Snip %s from tap %s\n' "$app_version" "$tap_sha"
 
+          assessment=$(/usr/sbin/spctl --assess --type execute --verbose=4 "$app" 2>&1) || fail "$assessment"
+          printf '%s\n' "$assessment"
+          grep -Fxq 'source=Notarized Developer ID' <<< "$assessment" || fail "Gatekeeper did not identify a notarized Developer ID"
+
           /usr/bin/open "$app" </dev/null > "$RUNNER_TEMP/snip-launch.log" 2>&1 &
+          cat > "$RUNNER_TEMP/snip-first-open.applescript" <<'APPLESCRIPT'
+          with timeout of 20 seconds
+              tell application "System Events"
+                  repeat 15 times
+                      if exists application process "CoreServicesUIAgent" then
+                          tell application process "CoreServicesUIAgent"
+                              repeat with dialogWindow in windows
+                                  set dialogText to ""
+                                  set openButton to missing value
+                                  repeat with elementRef in entire contents of dialogWindow
+                                      if class of elementRef is static text then
+                                          set dialogText to dialogText & " " & (value of elementRef as text)
+                                      else if class of elementRef is button and name of elementRef is "Open" then
+                                          set openButton to contents of elementRef
+                                      end if
+                                  end repeat
+                                  if dialogText contains "Snip" then
+                                      if openButton is not missing value and dialogText contains "downloaded from the Internet" and dialogText contains "sure you want to open it" then
+                                          click openButton
+                                          return "Confirmed the standard first-open dialog for notarized Snip"
+                                      end if
+                                      return "Unrecognized Snip dialog: " & dialogText
+                                  end if
+                              end repeat
+                          end tell
+                      end if
+                      delay 0.5
+                  end repeat
+              end tell
+          end timeout
+          return "No first-open dialog observed for Snip"
+          APPLESCRIPT
+          /usr/bin/osascript "$RUNNER_TEMP/snip-first-open.applescript"
           pid=''
           for _ in $(seq 1 25); do
             pid=$(pgrep -x Snip || true)
